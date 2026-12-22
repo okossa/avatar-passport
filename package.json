@@ -1,0 +1,20 @@
+{
+  "name": "avatar-passport",
+  "version": "0.4.0",
+  "private": true,
+  "description": "One avatar across independent web worlds: an open protocol, with a reference implementation.",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "demo": "node demo/serve.mjs",
+    "inline": "node inline.mjs",
+    "test": "node --test test/passport.test.mjs test/worlds.test.mjs && node inline.mjs --check",
+    "test:browser": "node test/browser.test.mjs"
+  },
+  "devDependencies": {
+    "@pixiv/three-vrm": "3.6.1",
+    "playwright": "^1.56.0",
+    "three": "0.170.0"
+  }
+}

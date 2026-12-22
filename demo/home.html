@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Demo home page · Avatar Passport</title>
+<style>
+  body{margin:0;background:#f3f0ff;color:#1d1a35;font:16px/1.5 system-ui,sans-serif}
+  main{max-width:32rem;margin:0 auto;padding:2rem 1rem}
+  h1{font-size:1.5rem;margin:0}
+  section{background:#fff;border:3px solid #1d1a35;border-radius:16px;padding:1rem;margin:1rem 0}
+  h2{font-size:1rem;margin:0 0 .5rem}
+  button,.pick{display:inline-block;font:600 1rem system-ui,sans-serif;border:3px solid #1d1a35;border-radius:10px;padding:.5rem .9rem;margin:0 .4rem .4rem 0;background:#ffd23f;color:#1d1a35;cursor:pointer}
+  .swatch{width:3rem;height:3rem;padding:0;vertical-align:middle}
+  .swatch.on{outline:4px solid #6d4bd8;outline-offset:2px}
+  input[type=text]{font:inherit;padding:.5rem;border:3px solid #1d1a35;border-radius:10px;width:12rem;max-width:100%;box-sizing:border-box}
+  input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+  code{overflow-wrap:anywhere}
+  a{color:#5b3fb5}
+</style>
+</head>
+<body>
+<main>
+  <h1>Your home page</h1>
+  <p>Your passport lives in this browser, on this page.<br>Visitor id: <code id="sub">…</code></p>
+  <section>
+    <h2><label for="name">1. Your name</label></h2>
+    <input type="text" id="name" maxlength="60" placeholder="Ada">
+  </section>
+  <section>
+    <h2>2. Your avatar</h2>
+    <span id="ready"></span>
+    <label class="pick">Use my own .vrm<input type="file" id="file" accept=".vrm"></label>
+  </section>
+  <section>
+    <h2>3. Travel</h2>
+    <button id="stamp">Get a stamp</button>
+    <button id="a">Go to World A</button>
+    <button id="b">Go to World B</button>
+  </section>
+  <p id="msg" role="status"></p>
+  <p><a href="/passport.html">Open your passport</a></p>
+</main>
+<script type="module">
+import * as home from '/passport/home.js'
+import { hostNow } from '/passport/passport.js'
+import { checkAvatar } from '/passport/avatar-check.js'
+
+const $ = (id) => document.getElementById(id)
+const COLORS = ['#8c59e6', '#f27359', '#33a699']
+const say = (text) => ($('msg').textContent = text)
+
+async function start() {
+  if (!(await home.supported())) return say('This browser cannot make Ed25519 keys. Try a newer one.')
+  home.setClock(await hostNow())
+  const me = await home.identity({ create: true })
+  $('sub').textContent = me.sub
+  const ready = await (await fetch('/demo/avatars')).json()
+  let look = await home.look()
+  if (!look?.avatar) look = await home.setLook({ name: look?.name || 'Ada', avatar: ready[0] })
+  $('name').value = look.name || ''
+  $('name').onchange = () => home.setLook({ name: $('name').value.trim() || null })
+
+  const wear = async (hash) => {
+    await home.setLook({ avatar: hash, holder: null })
+    show(hash)
+  }
+  const show = (hash) => [...$('ready').children].forEach((b) => b.classList.toggle('on', b.dataset.hash === hash))
+  ready.forEach((hash, i) => {
+    const b = document.createElement('button')
+    b.className = 'swatch'
+    b.style.background = COLORS[i]
+    b.dataset.hash = hash
+    b.setAttribute('aria-label', 'Box person ' + (i + 1))
+    b.onclick = () => wear(hash)
+    $('ready').append(b)
+  })
+  show(look.avatar)
+
+  $('file').onchange = async () => {
+    const file = $('file').files[0]
+    if (!file) return
+    const { ok, problems } = await checkAvatar(await file.arrayBuffer())
+    if (!ok) return say('That avatar does not fit: ' + problems.join(', '))
+    const got = await (await fetch('/demo/upload', { method: 'POST', body: file })).json()
+    if (got.error) return say(got.error)
+    await wear(got.hash)
+    say('You are wearing ' + file.name)
+  }
+  $('stamp').onclick = async () => {
+    const { stamp } = await (await fetch('/demo/stamp', { method: 'POST', body: JSON.stringify({ sub: me.sub }) })).json()
+    const { stamps } = await home.takeNews([stamp])
+    say(stamps ? 'Stamped: Took the demo tour' : 'The stamp was not accepted')
+  }
+  for (const [id, up] of [['a', 1], ['b', 2]]) {
+    $(id).onclick = async () => {
+      await home.setLook({ name: $('name').value.trim() || null })
+      location.href = '/hop.html#to=' + encodeURIComponent(`http://localhost:${Number(location.port) + up}/`)
+    }
+  }
+}
+start().catch((err) => say('Something went wrong: ' + err.message))
+</script>
+</body>
+</html>

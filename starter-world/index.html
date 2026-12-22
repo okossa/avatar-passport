@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="referrer" content="no-referrer">
+<title>Starter Island · a world with Avatar Passport</title>
+<!-- This world reads Avatar Passport tickets (SPEC.md, section 9). -->
+<meta name="avatar-passport" content="2">
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;background:#9fd8ff;font:15px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;color:#1d2433}
+canvas{display:block;touch-action:none}
+#hud{position:fixed;left:12px;top:12px;max-width:min(360px,calc(100vw - 24px));background:rgba(255,255,255,.88);backdrop-filter:blur(6px);border-radius:14px;padding:12px 14px;box-shadow:0 4px 18px rgba(0,0,0,.12)}
+#hud h1{margin:0 0 2px;font-size:17px}
+#hello{font-weight:600}
+#status{font-size:13px;color:#4b5568;margin-top:2px}
+#status .code{font:600 12px ui-monospace,monospace;background:#eef1f6;border-radius:5px;padding:1px 5px}
+#stamps{list-style:none;margin:8px 0 0;padding:0;font-size:13px}
+#stamps li{padding:3px 0;border-top:1px solid #e6e9f0}
+#stamps .from{color:#6b7385;font-size:12px}
+#getAvatar{display:none;margin-top:8px;font-size:14px;color:#5b3fb5}
+#help{position:fixed;right:12px;bottom:12px;font-size:12px;background:rgba(255,255,255,.75);border-radius:10px;padding:6px 10px;color:#4b5568}
+#toast{position:fixed;left:50%;top:18%;transform:translateX(-50%);background:#1d2433;color:#fff;border-radius:12px;padding:10px 16px;font-weight:600;opacity:0;transition:opacity .25s;pointer-events:none}
+#toast.on{opacity:1}
+</style>
+<script type="importmap">{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+  "@pixiv/three-vrm":"https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.6.1/lib/three-vrm.module.min.js"
+}}</script>
+</head>
+<body>
+<div id="hud">
+  <h1 id="worldName"></h1>
+  <div id="hello">Welcome, guest</div>
+  <div id="status"></div>
+  <ul id="stamps"></ul>
+  <a id="getAvatar" target="_self">Get your own avatar →</a>
+</div>
+<div id="help">Move: WASD or arrows, or drag. Walk into a glowing ring to travel.</div>
+<div id="toast"></div>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+
+// =====================================================================================
+// 1. MAKE IT YOURS. Change the name and the portals, then build your scenery in section 4.
+//    Everything else can stay as it is.
+// =====================================================================================
+const WORLD = { name: 'Starter Island' };
+// Anyone with a passport can come in as themselves, from any world: there is no list of trusted worlds.
+// Passport stamps (SPEC 8): which worlds' stamps this world believes ('count'), only shows ('show') or drops.
+const STAMP_TRUST = { 'https://openverse-hub-6dc7.eastus.cloudapp.azure.com': 'count', 'https://eyekonworld.com': 'count', '*': 'ignore' };
+// Where a guest can go to make an avatar and get an identity to travel with.
+const MAKE_AN_AVATAR = 'https://openverse-hub-6dc7.eastus.cloudapp.azure.com/';
+const PORTALS = [
+  // Each portal is a glowing ring. Walking into it takes the visitor, as themselves, to url.
+  { name: 'Airport Hub', url: 'https://openverse-hub-6dc7.eastus.cloudapp.azure.com/', color: '#c59bff', at: [-7, -6] },
+];
+
+// =====================================================================================
+// 2. Avatar Passport and the avatar check, inlined so this world is one file
+// =====================================================================================
+// >>> passport (written by inline.mjs, do not edit here)
+// Avatar Passport v0.4: checking tickets and stamps. Used by every world, with or without a server.
+// One ES module, no dependencies; runs in browsers and in Node 20+. Spec: SPEC.md. License: MIT.
+//
+//   import * as Passport from './passport.js'
+//   const visit = await Passport.arrive()
+//   // visit.ok: true  -> visit.ticket = { sub, name, avatar, holder, home, ... }, checked
+//   // visit.ok: false -> a guest; visit.why says why a ticket was refused (null when there was none)
+//   const vrmBytes = await Passport.fetchAvatar(visit.ticket)          // hash-checked
+//   location.href = Passport.portalUrl('https://next.example/', visit) // through the visitor's home page
+//
+// The visitor's key lives in their browser, on their home page (home.js). A visitor id is the SHA-256 of
+// that key, so a ticket proves by itself whose it is: no list of trusted worlds, no key to look up.
+// Stamps are different: a world signs them, and each reader decides whose stamps it believes.
+
+const VERSION = 2 // of the wire format
+const MAX_TICKET = 6000 // characters
+const MAX_FRAGMENT = 16 * 1024
+const MAX_AVATAR_BYTES = 10 * 1024 * 1024
+const TTL = 3 * 60 * 1000
+const SKEW = 60 * 1000
+const BROWSER_CERT_TTL = 30 * 24 * 60 * 60 * 1000
+const PER_WORLD = 20 // stamps kept from one world
+const HASH = /^[a-f0-9]{64}$/
+const SID = /^[a-z0-9][a-z0-9._-]{0,39}$/
+const KEEP = 'ovp.visit'
+const enc = new TextEncoder()
+const dec = new TextDecoder()
+
+// ---------- small tools ----------
+function b64uBytes(s) {
+  if (typeof s !== 'string' || !/^[A-Za-z0-9_-]+$/.test(s)) throw new Error('not base64url')
+  const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4))
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0))
+}
+function b64u(bytes) {
+  let bin = ''
+  for (const b of new Uint8Array(bytes)) bin += String.fromCharCode(b)
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+const packBody = (fields) => b64u(enc.encode(JSON.stringify(fields)))
+const sha256 = async (bytes) => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('')
+const visitorIdOf = async (rawPublicKey) => hex(await sha256(rawPublicKey))
+const originOf = (u) => {
+  try {
+    const url = new URL(u)
+    if (url.protocol === 'https:' || (url.protocol === 'http:' && /^(localhost|127\.0\.0\.1)$/.test(url.hostname))) return url.origin
+  } catch {}
+  return null
+}
+
+// No control, invisible or text-direction characters.
+function cleanName(name, max = 60) {
+  if (typeof name !== 'string') return null
+  const out = name
+    .normalize('NFC')
+    // eslint-disable-next-line no-control-regex, no-misleading-character-class
+    .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max)
+  return out || null
+}
+
+function split(token, parts) {
+  const p = token.split('.')
+  if (p.length !== parts || p.some((x) => !x)) throw new Error('not a ' + (parts === 2 ? 'signed note' : 'certificate'))
+  return p
+}
+const unpack = (body) => {
+  const o = JSON.parse(dec.decode(b64uBytes(body)))
+  if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error('not an object')
+  return o
+}
+async function edVerify(rawKey, body, sig) {
+  if (rawKey.length !== 32) return false
+  const key = await crypto.subtle.importKey('raw', rawKey, { name: 'Ed25519' }, false, ['verify'])
+  return crypto.subtle.verify({ name: 'Ed25519' }, key, b64uBytes(sig), enc.encode(body))
+}
+
+// The time according to this world's web host, not the visitor's clock (which is often wrong): the Date
+// header of our own page. Falls back to the visitor's clock.
+async function hostNow(url = location.origin + location.pathname) {
+  try {
+    const res = await fetch(url, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(3000) })
+    const at = Date.parse(res.headers.get('date'))
+    if (at > 0) return at + (Number(res.headers.get('age')) || 0) * 1000
+  } catch {}
+  return Date.now()
+}
+
+// ---------- tickets (SPEC 3 to 5) ----------
+
+// "Passkey P may speak for this visitor", signed by the visitor's first key K0.
+async function checkPasskeyCert(token) {
+  if (typeof token !== 'string' || token.length > 1500) throw new Error('not a passkey certificate')
+  const [body, sig] = split(token, 2)
+  const c = unpack(body)
+  if (c.v !== VERSION || c.typ !== 'passkey') throw new Error('not a passkey certificate')
+  const k0 = b64uBytes(c.k0)
+  if (typeof c.rp !== 'string' || !c.rp || c.rp.length > 253) throw new Error('passkey certificate without a site')
+  if (b64uBytes(c.key).length !== 65) throw new Error('passkey certificate without a key')
+  if (!(await edVerify(k0, body, sig))) throw new Error('passkey certificate does not match the visitor id')
+  return { sub: await visitorIdOf(k0), k0: c.k0, key: c.key, rp: c.rp, iat: c.iat }
+}
+
+// "Browser key K1 may speak for 30 days", signed by the passkey (a WebAuthn assertion whose challenge is
+// the hash of the statement). passkey = what checkPasskeyCert returned.
+async function checkBrowserCert(token, passkey, { home, now }) {
+  if (typeof token !== 'string' || token.length > 3000) throw new Error('not a browser certificate')
+  const [body, authB64, clientB64, sig] = split(token, 4)
+  const c = unpack(body)
+  if (c.v !== VERSION || c.typ !== 'browser') throw new Error('not a browser certificate')
+  if (!Number.isInteger(c.iat) || !Number.isInteger(c.exp) || c.exp - c.iat > BROWSER_CERT_TTL || c.iat > now + SKEW) throw new Error('browser certificate with bad dates')
+  if (!(c.exp > now)) throw new Error('browser certificate has run out')
+  const auth = b64uBytes(authB64)
+  const clientBytes = b64uBytes(clientB64)
+  const client = JSON.parse(dec.decode(clientBytes))
+  if (client.type !== 'webauthn.get' || client.challenge !== b64u(await sha256(enc.encode(body)))) throw new Error('the passkey signed something else')
+  if (client.origin !== home || client.crossOrigin === true) throw new Error('the passkey was used on another site')
+  if (auth.length < 37 || hex(auth.subarray(0, 32)) !== hex(await sha256(enc.encode(passkey.rp)))) throw new Error('the passkey belongs to another site')
+  if ((auth[32] & 5) !== 5) throw new Error('the passkey was used without checking the person') // present and verified
+  const signed = new Uint8Array(auth.length + 32)
+  signed.set(auth)
+  signed.set(await sha256(clientBytes), auth.length)
+  const key = await crypto.subtle.importKey('raw', b64uBytes(passkey.key), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
+  if (!(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, b64uBytes(sig), signed))) throw new Error('browser certificate does not match the passkey')
+  return { key: c.key, exp: c.exp }
+}
+
+// Checks a ticket: { ok: true, ticket } or { ok: false, why }. Asks nobody.
+// It does not know whether the ticket was used before: a world with a server must remember `jti` (SPEC 5).
+async function checkTicket(token, { audience, now = Date.now() }) {
+  try {
+    if (typeof token !== 'string' || token.length > MAX_TICKET) return { ok: false, why: 'not a ticket' }
+    const [body, sig] = split(token, 2)
+    const t = unpack(body)
+    if (t.v !== VERSION || t.typ !== 'ticket') return { ok: false, why: 'not a ticket' }
+    if (t.aud !== audience) return { ok: false, why: 'addressed to another world' }
+    if (!Number.isInteger(t.iat) || !Number.isInteger(t.exp) || !(t.exp > now) || t.iat > now + SKEW || t.exp - t.iat > TTL) return { ok: false, why: 'expired' }
+    if (!HASH.test(t.sub || '')) return { ok: false, why: 'no visitor id' }
+    if (typeof t.jti !== 'string' || !t.jti || t.jti.length > 64) return { ok: false, why: 'not a ticket' }
+    if (originOf(t.home) !== t.home || (t.holder != null && originOf(t.holder) !== t.holder)) return { ok: false, why: 'no home page' }
+    // whose key signed it? the visitor's first key (its hash is the id), or a browser key their passkey allowed
+    let key
+    if (t.passkey === undefined && t.browser === undefined) {
+      key = b64uBytes(t.key)
+      if ((await visitorIdOf(key)) !== t.sub) return { ok: false, why: 'the key does not match the visitor id' }
+    } else {
+      const passkey = await checkPasskeyCert(t.passkey)
+      if (passkey.sub !== t.sub) return { ok: false, why: 'the passkey does not match the visitor id' }
+      key = b64uBytes((await checkBrowserCert(t.browser, passkey, { home: t.home, now })).key)
+    }
+    if (!(await edVerify(key, body, sig))) return { ok: false, why: 'signature does not match' }
+    return {
+      ok: true,
+      ticket: {
+        sub: t.sub,
+        home: t.home,
+        name: cleanName(t.name),
+        avatar: HASH.test(t.avatar || '') ? t.avatar : null,
+        holder: t.holder || t.home,
+        exp: t.exp,
+        jti: t.jti,
+      },
+    }
+  } catch (err) {
+    return { ok: false, why: 'could not be checked (' + err.message + ')' }
+  }
+}
+
+// ---------- what worlds sign: stamps and looks (SPEC 8) ----------
+
+// The keys a world publishes, current and retired, kept for 10 minutes. `fresh` asks again, at most every
+// 30 seconds, so a pile of made-up stamps cannot be used to flood that world with requests. Only ever
+// called for worlds the reader has listed itself.
+const keySets = new Map()
+function keysOf(origin, fresh) {
+  const had = keySets.get(origin)
+  if (had && Date.now() - had.at < (fresh ? 30 * 1000 : 10 * 60 * 1000)) return had.keys
+  const keys = (async () => {
+    const res = await fetch(origin + '/api/passport', { redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(5000) })
+    if (!res.ok) throw new Error(origin + ' publishes no keys')
+    const list = (await res.json()).keys
+    return (Array.isArray(list) ? list : []).slice(0, 50).filter((k) => k && k.alg === 'Ed25519' && typeof k.kid === 'string')
+  })()
+  keySets.set(origin, { keys, at: Date.now() })
+  // a world that did not answer is asked again after 30 seconds
+  keys.catch(() => keySets.set(origin, { keys, at: Date.now() - 9.5 * 60 * 1000 }))
+  return keys
+}
+
+// Was `body` signed by `origin` with the key it names? refuseKey lets a reader turn down known bad keys.
+async function worldSigned(origin, body, sig, { kid, iat }, { keys, refuseKey } = {}) {
+  const find = (list) => list.find((k) => k.kid === kid)
+  const get = keys || keysOf
+  const key = find(await get(origin)) || find(await get(origin, true))
+  if (!key || key.revoked) return false
+  if (key.validFrom && iat < key.validFrom - SKEW) return false
+  if (key.retiredAt && iat > key.retiredAt) return false
+  if (refuseKey?.(key.key)) return false
+  return edVerify(b64uBytes(key.key), body, sig)
+}
+
+// Reads a stamp without checking its signature. Throws when it is not one.
+function readStamp(token, now = Date.now()) {
+  if (typeof token !== 'string' || token.length > 3000) throw new Error('not a stamp')
+  const [body, sig] = split(token, 2)
+  const s = unpack(body)
+  if (s.v !== VERSION || s.typ !== 'stamp') throw new Error('not a stamp')
+  if (!s.iss || originOf(s.iss) !== s.iss) throw new Error('no awarding world')
+  if (!HASH.test(s.sub || '')) throw new Error('no visitor')
+  if (typeof s.id !== 'string' || !SID.test(s.id)) throw new Error('bad stamp id')
+  const text = cleanName(s.text, 140)
+  if (!text) throw new Error('no text')
+  if (s.data != null && enc.encode(JSON.stringify(s.data)).length > 1024) throw new Error('data too large')
+  if (!Number.isInteger(s.iat) || s.iat > now + SKEW) throw new Error('bad date')
+  if (s.exp != null && (!Number.isInteger(s.exp) || s.exp < now)) throw new Error('expired')
+  return { stamp: { iss: s.iss, sub: s.sub, id: s.id, text, data: s.data ?? null, iat: s.iat, exp: s.exp ?? null, kid: s.kid }, body, sig }
+}
+async function checkStamp(token, sub, opts = {}) {
+  try {
+    const { stamp, body, sig } = readStamp(token, opts.now)
+    if (stamp.sub !== sub) return { ok: false, why: 'for another visitor' }
+    if (opts.listed && !opts.listed(stamp.iss)) return { ok: false, why: 'from a world that is not listed here' }
+    if (!(await worldSigned(stamp.iss, body, sig, stamp, opts))) return { ok: false, why: 'signature does not match' }
+    return { ok: true, stamp }
+  } catch (err) {
+    return { ok: false, why: err.message }
+  }
+}
+
+// A "look": a world's note to the visitor's home page that they now go by this name and avatar.
+async function checkLook(token, sub, opts = {}) {
+  try {
+    if (typeof token !== 'string' || token.length > 2000) throw new Error('not a look')
+    const [body, sig] = split(token, 2)
+    const l = unpack(body)
+    const now = opts.now ?? Date.now()
+    if (l.v !== VERSION || l.typ !== 'look') throw new Error('not a look')
+    if (!l.iss || originOf(l.iss) !== l.iss) throw new Error('no world')
+    if (l.sub !== sub) throw new Error('for another visitor')
+    if (!Number.isInteger(l.iat) || !Number.isInteger(l.exp) || l.iat > now + SKEW || !(l.exp > now) || l.exp - l.iat > TTL) throw new Error('expired')
+    if (opts.listed && !opts.listed(l.iss)) throw new Error('from a world that is not listed here')
+    if (!(await worldSigned(l.iss, body, sig, l, opts))) throw new Error('signature does not match')
+    return { ok: true, look: { name: cleanName(l.name), avatar: HASH.test(l.avatar || '') ? l.avatar : null, holder: l.iss, at: l.iat } }
+  } catch (err) {
+    return { ok: false, why: err.message }
+  }
+}
+
+// ---------- the address (SPEC 4) ----------
+
+// What a trip carries in the #fragment. Lists are joined with "*", which no token contains.
+const PARTS = ['handoff', 'stamps', 'hide', 'news']
+function takeFragment() {
+  const frag = new URLSearchParams(location.hash.slice(1))
+  if (!PARTS.some((p) => frag.has(p))) return null
+  const list = (p) => (frag.get(p) || '').split('*').filter(Boolean).slice(0, 100)
+  const out = location.hash.length > MAX_FRAGMENT + 2000
+    ? { ticket: null, stamps: [], hide: [], news: [] }
+    : { ticket: frag.get('handoff') || null, stamps: list('stamps'), hide: list('hide'), news: list('news') }
+  for (const p of PARTS) frag.delete(p)
+  const rest = frag.toString()
+  history.replaceState(history.state, '', location.pathname + location.search + (rest ? '#' + rest : ''))
+  return out
+}
+function withFragment(url, { ticket, stamps = [], hide = [], news = [] }) {
+  const dest = new URL(url)
+  const frag = new URLSearchParams(dest.hash.slice(1))
+  for (const p of PARTS) frag.delete(p)
+  if (ticket) frag.set('handoff', ticket)
+  if (stamps.length) frag.set('stamps', stamps.join('*'))
+  if (hide.length) frag.set('hide', hide.join('*'))
+  if (news.length) frag.set('news', news.join('*'))
+  dest.hash = frag.toString()
+  return dest.href
+}
+
+// Where a portal sends the visitor. With a checked ticket the trip goes through the visitor's home page,
+// which signs a fresh ticket for the destination. Guests go direct.
+function portalUrl(target, visit) {
+  const dest = new URL(target)
+  if (!originOf(dest.href)) throw new Error('portal target must be https')
+  const home = visit?.ok ? visit.ticket.home : null
+  if (!home || dest.origin === home) return dest.href
+  return home + '/hop.html#' + new URLSearchParams({ to: dest.href }).toString()
+}
+
+// ---------- a world without a server ----------
+
+// Everything a one-page world does on load: takes the ticket out of the address (so it is not kept, shared
+// or bookmarked), checks it, and keeps the result for this tab so a reload keeps the visitor.
+// stampTrust: { origin: 'count' | 'show' | 'ignore', '*': ... }
+async function arrive({ stampTrust = {} } = {}) {
+  const came = takeFragment()
+  if (!came?.ticket) {
+    try {
+      const kept = JSON.parse(sessionStorage.getItem(KEEP) || 'null')
+      if (kept?.ok && kept.ticket?.sub) return kept
+    } catch {}
+    return { ok: false, why: null }
+  }
+  const now = await hostNow()
+  const visit = await checkTicket(came.ticket, { audience: location.origin, now })
+  if (visit.ok) visit.stamps = await goodStamps(came.stamps, visit.ticket.sub, { stampTrust, now })
+  try {
+    if (visit.ok) sessionStorage.setItem(KEEP, JSON.stringify(visit))
+    else sessionStorage.removeItem(KEEP)
+  } catch {}
+  return visit
+}
+
+// The stamps that check out: signed by the world they name, for this visitor, not ignored here, at most 20
+// a world. Returns [{ iss, id, text, data, at, trust }], newest first.
+async function goodStamps(tokens, sub, { stampTrust = {}, now = Date.now() } = {}) {
+  const levels = new Map(Object.entries(stampTrust).filter(([k]) => k !== '*').map(([k, v]) => [originOf(k), v]))
+  const trustOf = (o) => levels.get(o) || stampTrust['*'] || 'ignore'
+  const got = await Promise.all(tokens.slice(0, 100).map((t) => checkStamp(t, sub, { now, listed: (o) => trustOf(o) !== 'ignore' })))
+  const seen = new Set()
+  const per = new Map()
+  return got
+    .filter((c) => c.ok)
+    .map(({ stamp: s }) => ({ iss: s.iss, id: s.id, text: s.text, data: s.data, at: s.iat, trust: trustOf(s.iss) }))
+    .sort((a, b) => b.at - a.at)
+    .filter((s) => !seen.has(s.iss + ' ' + s.id) && seen.add(s.iss + ' ' + s.id))
+    .filter((s) => (per.set(s.iss, (per.get(s.iss) || 0) + 1), per.get(s.iss) <= PER_WORLD))
+}
+
+// The avatar named in a ticket, from the world that holds it: size-capped, GLB, hash-checked. Always run
+// by the visitor's browser, never by a world's server. Check it against a budget before parsing it.
+async function fetchAvatar(ticket, { maxBytes = MAX_AVATAR_BYTES, timeoutMs = 20000 } = {}) {
+  if (!ticket?.avatar || !HASH.test(ticket.avatar)) throw new Error('no avatar')
+  const res = await fetch(`${ticket.holder || ticket.home}/assets/${ticket.avatar}.vrm`, { redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(timeoutMs) })
+  if (!res.ok) throw new Error('the world that holds it did not hand it over (' + res.status + ')')
+  if (Number(res.headers.get('content-length') || 0) > maxBytes) throw new Error('it is over the size limit')
+  const reader = res.body.getReader()
+  const parts = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > maxBytes) {
+      reader.cancel()
+      throw new Error('it is over the size limit')
+    }
+    parts.push(value)
+  }
+  const bytes = new Uint8Array(size)
+  let o = 0
+  for (const p of parts) {
+    bytes.set(p, o)
+    o += p.byteLength
+  }
+  if (dec.decode(bytes.subarray(0, 4)) !== 'glTF') throw new Error('this is not a VRM/GLB file')
+  if (hex(await sha256(bytes)) !== ticket.avatar) throw new Error('the file is not the one named in the ticket')
+  return bytes.buffer
+}
+
+// ---------- what an avatar may cost, read from the file before anything is drawn (SPEC 7) ----------
+// what a visitor's avatar may cost. Roughly the top of VRChat's "Poor" range on mobile: generous enough
+// for a typical VRoid export, small enough for a phone with twenty avatars in the room.
+const AVATAR_BUDGET = {
+  fileBytes: 10 * 1024 * 1024, // also enforced by the server (AVATAR_MAX_MB)
+  triangles: 70000,
+  bones: 256, // joints in the largest skin
+  meshes: 32, // mesh primitives, about one draw call each
+  materials: 32,
+  textures: 32,
+  textureSize: 4096, // widest side of any texture, in pixels
+  texturePixels: 20 * 1000 * 1000, // all textures together (decoded, 4 bytes a pixel: about 80 MB)
+}
+
+function inspectAvatar(arrayBuffer) {
+  const bytes = new Uint8Array(arrayBuffer)
+  const view = new DataView(arrayBuffer)
+  const fail = error => ({ ok: false, error })
+  if (bytes.length < 20 || view.getUint32(0, true) !== 0x46546c67) return fail('this is not a VRM/GLB file')
+  if (view.getUint32(4, true) !== 2) return fail('unsupported GLB version')
+  if (view.getUint32(8, true) !== bytes.length) return fail('the file is cut short or has extra data')
+  // chunks: JSON first, then (optionally) one binary chunk
+  const jsonLength = view.getUint32(12, true)
+  if (view.getUint32(16, true) !== 0x4e4f534a) return fail('the file has no JSON chunk')
+  if (jsonLength > 8 * 1024 * 1024 || 20 + jsonLength > bytes.length) return fail('the file description is too large')
+  let json
+  try {
+    json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)))
+  } catch (err) {
+    return fail('the file description cannot be read')
+  }
+  let bin = null
+  const binStart = 20 + jsonLength
+  if (binStart + 8 <= bytes.length && view.getUint32(binStart + 4, true) === 0x004e4942) {
+    const binLength = view.getUint32(binStart, true)
+    if (binStart + 8 + binLength > bytes.length) return fail('the file is cut short')
+    bin = bytes.subarray(binStart + 8, binStart + 8 + binLength)
+  }
+  const list = v => (Array.isArray(v) ? v : [])
+  const ext = json.extensions || {}
+  const isVrm = !!(ext.VRM || ext.VRMC_vrm)
+  // anything that makes the browser fetch something else is refused: the avatar must be one file
+  for (const b of list(json.buffers)) if (b && b.uri) return fail('the file points to data outside itself')
+  for (const i of list(json.images)) if (i && i.uri && !/^data:/.test(i.uri)) return fail('the file points to an image outside itself')
+
+  const accessors = list(json.accessors)
+  let triangles = 0
+  let meshes = 0
+  for (const mesh of list(json.meshes)) {
+    for (const prim of list(mesh && mesh.primitives)) {
+      meshes++
+      const mode = prim.mode === undefined ? 4 : prim.mode
+      const acc = accessors[prim.indices !== undefined ? prim.indices : prim.attributes && prim.attributes.POSITION]
+      const count = acc && Number.isFinite(acc.count) ? acc.count : 0
+      if (mode === 4) triangles += Math.floor(count / 3)
+      else if (mode === 5 || mode === 6) triangles += Math.max(0, count - 2)
+    }
+  }
+  let bones = 0
+  for (const skin of list(json.skins)) bones = Math.max(bones, list(skin && skin.joints).length)
+
+  // texture sizes from the image headers (PNG, JPEG, WebP); nothing is decoded
+  const views = list(json.bufferViews)
+  const sizeOf = d => {
+    const dv = new DataView(d.buffer, d.byteOffset, d.byteLength)
+    if (d.length > 24 && d[0] === 0x89 && d[1] === 0x50) return [dv.getUint32(16), dv.getUint32(20)] // PNG IHDR
+    if (d.length > 4 && d[0] === 0xff && d[1] === 0xd8) {
+      let o = 2
+      while (o + 9 < d.length) {
+        if (d[o] !== 0xff) return null
+        const marker = d[o + 1]
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return [dv.getUint16(o + 7), dv.getUint16(o + 5)]
+        o += 2 + dv.getUint16(o + 2)
+      }
+      return null
+    }
+    if (d.length > 30 && d[0] === 0x52 && d[1] === 0x49 && d[8] === 0x57 && d[9] === 0x45) {
+      const kind = String.fromCharCode(d[12], d[13], d[14], d[15])
+      if (kind === 'VP8X') return [1 + (d[24] | (d[25] << 8) | (d[26] << 16)), 1 + (d[27] | (d[28] << 8) | (d[29] << 16))]
+      if (kind === 'VP8 ') return [dv.getUint16(26, true) & 0x3fff, dv.getUint16(28, true) & 0x3fff]
+      if (kind === 'VP8L') return [1 + (((d[22] & 0x3f) << 8) | d[21]), 1 + (((d[24] & 0x0f) << 10) | (d[23] << 2) | ((d[22] & 0xc0) >> 6))]
+    }
+    return null
+  }
+  let textureSize = 0
+  let texturePixels = 0
+  let textures = 0
+  for (const image of list(json.images)) {
+    textures++
+    let data = null
+    if (image && image.bufferView !== undefined && bin) {
+      const bv = views[image.bufferView]
+      if (bv && Number.isFinite(bv.byteLength)) data = bin.subarray(bv.byteOffset || 0, (bv.byteOffset || 0) + bv.byteLength)
+    }
+    const size = data ? sizeOf(data) : null
+    if (!size || !(size[0] > 0) || !(size[1] > 0)) return fail('a texture is in a format that cannot be checked (use PNG, JPEG or WebP inside the file)')
+    textureSize = Math.max(textureSize, size[0], size[1])
+    texturePixels += size[0] * size[1]
+  }
+  return { ok: true, isVrm, fileBytes: bytes.length, triangles, bones, meshes, materials: list(json.materials).length, textures, textureSize, texturePixels }
+}
+
+// returns a list of problems (empty: within budget)
+function judgeAvatar(report, budget = AVATAR_BUDGET) {
+  if (!report.ok) return [report.error]
+  const problems = []
+  if (!report.isVrm) problems.push('it is a plain GLB, not a VRM avatar')
+  const over = (key, text, show = v => v.toLocaleString('en-US')) => {
+    if (report[key] > budget[key]) problems.push(`${text}: ${show(report[key])} (limit ${show(budget[key])})`)
+  }
+  over('fileBytes', 'file size', v => (v / 1048576).toFixed(1) + ' MB')
+  over('triangles', 'triangles')
+  over('bones', 'bones')
+  over('meshes', 'meshes')
+  over('materials', 'materials')
+  over('textures', 'textures')
+  over('textureSize', 'largest texture side', v => v + ' px')
+  over('texturePixels', 'texture pixels in total', v => (v / 1e6).toFixed(1) + ' million')
+  return problems
+}
+
+// <<< passport
+
+// =====================================================================================
+// 3. Scene, camera, light
+// =====================================================================================
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#9fd8ff');
+scene.fog = new THREE.Fog('#9fd8ff', 40, 120);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 300);
+scene.add(new THREE.HemisphereLight('#ffffff', '#7fae6a', 1.6));
+const sun = new THREE.DirectionalLight('#fff4dc', 1.8); sun.position.set(8, 14, 6); scene.add(sun);
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+// =====================================================================================
+// 4. Scenery. Replace this with your own world.
+// =====================================================================================
+const ISLAND_R = 16;
+const sea = new THREE.Mesh(new THREE.CircleGeometry(200, 48), new THREE.MeshLambertMaterial({ color: '#4fb3d9' }));
+sea.rotation.x = -Math.PI / 2; sea.position.y = -0.6; scene.add(sea);
+const ground = new THREE.Mesh(new THREE.CylinderGeometry(ISLAND_R, ISLAND_R + 1.5, 1.2, 48), new THREE.MeshLambertMaterial({ color: '#8fd16a' }));
+ground.position.y = -0.6; scene.add(ground);
+const sand = new THREE.Mesh(new THREE.RingGeometry(ISLAND_R - 0.2, ISLAND_R + 1.2, 48), new THREE.MeshLambertMaterial({ color: '#f3dfa2' }));
+sand.rotation.x = -Math.PI / 2; sand.position.y = 0.005; scene.add(sand);
+const trunkM = new THREE.MeshLambertMaterial({ color: '#8a5a3b' }), leafM = new THREE.MeshLambertMaterial({ color: '#3f9b4a' });
+for (const [x, z, s] of [[10, 1, 1], [9, 6, 1.3], [-5, 12, 1.1], [-10, 2, .9], [3, -11, 1.2], [11, -7, .8], [-6, -12, 1]]) {
+  const t = new THREE.Mesh(new THREE.CylinderGeometry(.18 * s, .25 * s, 1.6 * s, 8), trunkM); t.position.set(x, .8 * s, z); scene.add(t);
+  const l = new THREE.Mesh(new THREE.ConeGeometry(1.2 * s, 2.6 * s, 10), leafM); l.position.set(x, 2.6 * s, z); scene.add(l);
+}
+
+// =====================================================================================
+// 5. Portals
+// =====================================================================================
+function label(text, color = '#1d2433', size = 1) {
+  const c = document.createElement('canvas'), g = c.getContext('2d'); c.width = 512; c.height = 96;
+  g.font = '600 44px system-ui,sans-serif'; const w = Math.min(500, g.measureText(text).width + 40);
+  g.fillStyle = 'rgba(255,255,255,.92)'; g.beginPath(); g.roundRect((512 - w) / 2, 12, w, 72, 30); g.fill();
+  g.fillStyle = color; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 256, 50, 470);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false })); s.scale.set(3.2 * size, .6 * size, 1); s.renderOrder = 10;
+  return s;
+}
+const portals = [];
+function addPortal({ name, url, color = '#c59bff', at = [0, -8] }) {
+  const g = new THREE.Group(); g.position.set(at[0], 0, at[1]);
+  g.lookAt(0, 0, 0);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(1.4, .14, 12, 40), new THREE.MeshBasicMaterial({ color }));
+  ring.position.y = 1.6; g.add(ring);
+  const veil = new THREE.Mesh(new THREE.CircleGeometry(1.3, 32), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: .35, side: THREE.DoubleSide }));
+  veil.position.y = 1.6; g.add(veil);
+  const tag = label(name); tag.position.y = 3.6; g.add(tag);
+  scene.add(g); portals.push({ name, url, g, veil });
+}
+PORTALS.forEach(addPortal);
+
+// =====================================================================================
+// 6. The visitor: who they are, their avatar, their name tag
+// =====================================================================================
+const $ = (id) => document.getElementById(id);
+$('worldName').textContent = WORLD.name;
+const player = new THREE.Group(); scene.add(player);
+let body = null, vrm = null, nameTag = null, visit = { ok: false, why: null };
+
+function clearBody() {
+  if (vrm) { VRMUtils.deepDispose(vrm.scene); vrm = null; }
+  if (body) { player.remove(body); body = null; }
+}
+function setStandIn(color) {
+  clearBody();
+  body = new THREE.Group();
+  const m = new THREE.MeshLambertMaterial({ color });
+  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(.32, .8, 6, 14), m); torso.position.y = .95; body.add(torso);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(.26, 18, 14), m); head.position.y = 1.72; body.add(head);
+  const eye = new THREE.MeshBasicMaterial({ color: '#1d2433' });
+  for (const x of [-.09, .09]) { const e = new THREE.Mesh(new THREE.SphereGeometry(.04, 8, 6), eye); e.position.set(x, 1.76, .23); body.add(e); }
+  player.add(body);
+}
+function setNameTag(text) {
+  if (nameTag) { player.remove(nameTag); nameTag.material.map.dispose(); }
+  nameTag = label(text, '#1d2433', .55); nameTag.position.y = 2.25; player.add(nameTag);
+}
+// A short code from the visitor id, to tell two people with the same name apart (SPEC 7).
+function code(sub) {
+  const a = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; let s = '';
+  for (let i = 0; i < 6; i++) s += a[parseInt(sub.slice(i * 2, i * 2 + 2), 16) % a.length];
+  return s.slice(0, 3) + '-' + s.slice(3);
+}
+
+const loader = new GLTFLoader(); loader.register((p) => new VRMLoaderPlugin(p));
+async function wearAvatar(ticket) {
+  const bytes = await fetchAvatar(ticket);
+  // before anything is parsed or drawn: is it one self-contained file, and within the budget?
+  const problems = judgeAvatar(inspectAvatar(bytes)); if (problems.length) throw new Error(problems[0]);
+  const gltf = await loader.parseAsync(bytes, '');
+  const v = gltf.userData.vrm; if (!v) throw new Error('the file is glTF but not a VRM');
+  VRMUtils.removeUnnecessaryVertices(gltf.scene); VRMUtils.combineSkeletons(gltf.scene);
+  VRMUtils.rotateVRM0(v);
+  v.scene.traverse((o) => { o.frustumCulled = false; });
+  const box = new THREE.Box3().setFromObject(v.scene), h = box.max.y - box.min.y;
+  if (h > 0) v.scene.scale.setScalar(THREE.MathUtils.clamp(h, 1.2, 2.2) / h);
+  clearBody(); vrm = v; body = v.scene; player.add(body);
+  if (nameTag) nameTag.position.y = Math.min(2.6, h * body.scale.y + .35);
+}
+
+const toastEl = $('toast'); let toastT = 0;
+function toast(t, ms = 2600) { toastEl.textContent = t; toastEl.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => toastEl.classList.remove('on'), ms); }
+const hostOf = (u) => { try { return new URL(u).host; } catch { return u; } };
+
+async function welcome() {
+  visit = await arrive({ stampTrust: STAMP_TRUST });
+  if (!visit.ok) {
+    setStandIn('#9aa4b8'); setNameTag('Guest');
+    $('hello').textContent = 'Welcome, guest';
+    $('status').textContent = visit.why ? 'Your ticket was not accepted (' + visit.why + '), so you are a guest here.' : 'You are a guest here.';
+    $('getAvatar').href = MAKE_AN_AVATAR; $('getAvatar').style.display = 'inline-block';
+    return;
+  }
+  const n = visit.ticket, name = n.name || 'Traveller';
+  setStandIn('#c59bff'); setNameTag(name);
+  // Remembering a returning visitor, in this browser only.
+  const key = 'ovp.visits.' + n.sub;
+  let here = 0; try { here = Number(localStorage.getItem(key) || 0) + 1; localStorage.setItem(key, String(here)); } catch {}
+  const hello = here > 1 ? 'Welcome back, ' + name : 'Welcome, ' + name;
+  $('hello').textContent = hello;
+  const st = $('status'); st.textContent = '✓ from ' + hostOf(n.home) + ' · ';
+  const c = document.createElement('span'); c.className = 'code'; c.textContent = code(n.sub); c.title = 'This code comes from your visitor id. Someone using your name will have a different one.'; st.append(c);
+  toast(hello);
+  // The visitor's stamps. Text comes from other worlds: shown with textContent only.
+  for (const s of (visit.stamps || []).slice(0, 6)) {
+    const li = document.createElement('li'); li.textContent = s.text + ' ';
+    const f = document.createElement('span'); f.className = 'from';
+    f.textContent = '· ' + hostOf(s.iss) + (s.trust === 'count' ? '' : ' (not vouched for here)');
+    li.append(f); $('stamps').append(li);
+  }
+  addPortal({ name: 'Home: ' + hostOf(n.home), url: n.home + '/', color: '#ffb36b', at: [7, -7] });
+  if (n.avatar) {
+    const note = document.createElement('span'); note.textContent = ' · loading avatar…'; st.append(note);
+    try { await wearAvatar(n); note.remove(); }
+    catch (e) { note.textContent = ' · avatar not shown: ' + e.message; }
+  }
+}
+
+// =====================================================================================
+// 7. Moving around and travelling
+// =====================================================================================
+const keys = new Set();
+addEventListener('keydown', (e) => keys.add(e.key.toLowerCase()));
+addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
+addEventListener('blur', () => keys.clear());
+let drag = null;
+renderer.domElement.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, dx: 0, dy: 0 }; renderer.domElement.setPointerCapture(e.pointerId); });
+renderer.domElement.addEventListener('pointermove', (e) => { if (drag) { drag.dx = e.clientX - drag.x; drag.dy = e.clientY - drag.y; } });
+const endDrag = () => { drag = null; };
+renderer.domElement.addEventListener('pointerup', endDrag); renderer.domElement.addEventListener('pointercancel', endDrag);
+
+let yaw = Math.PI, leaving = false, walkT = 0;
+player.position.set(0, 0, 4);
+const clock = new THREE.Clock();
+function travel(portal) {
+  if (leaving) return; leaving = true;
+  toast('Travelling to ' + portal.name + '…', 5000);
+  setTimeout(() => { location.href = portalUrl(portal.url, visit); }, 600);
+}
+function pose(speed, dt) {
+  if (!vrm?.humanoid) return;
+  walkT += dt * (speed > .1 ? 7 : 0);
+  const sw = speed > .1 ? Math.sin(walkT) * .5 : 0;
+  const b = (n) => vrm.humanoid.getNormalizedBoneNode(n);
+  b('leftUpperArm')?.rotation.set(sw * .6, 0, -1.2);
+  b('rightUpperArm')?.rotation.set(-sw * .6, 0, 1.2);
+  b('leftUpperLeg')?.rotation.set(-sw * .8, 0, 0);
+  b('rightUpperLeg')?.rotation.set(sw * .8, 0, 0);
+}
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), .05), t = clock.elapsedTime;
+  let fwd = 0, turn = 0;
+  if (keys.has('w') || keys.has('arrowup')) fwd += 1;
+  if (keys.has('s') || keys.has('arrowdown')) fwd -= 1;
+  if (keys.has('a') || keys.has('arrowleft')) turn += 1;
+  if (keys.has('d') || keys.has('arrowright')) turn -= 1;
+  if (drag) { fwd += THREE.MathUtils.clamp(-drag.dy / 80, -1, 1); turn += THREE.MathUtils.clamp(-drag.dx / 120, -1, 1); }
+  if (leaving) { fwd = 0; turn = 0; }
+  yaw += turn * 2.2 * dt;
+  const speed = fwd * 4.2;
+  player.position.x += Math.sin(yaw) * speed * dt; player.position.z += Math.cos(yaw) * speed * dt;
+  const r = Math.hypot(player.position.x, player.position.z);
+  if (r > ISLAND_R - .6) player.position.multiplyScalar((ISLAND_R - .6) / r);
+  player.rotation.y = yaw;
+  if (body && !vrm) body.position.y = Math.abs(fwd) > .1 ? Math.abs(Math.sin(t * 9)) * .06 : 0;
+  pose(Math.abs(speed), dt);
+  vrm?.update(dt);
+  for (const p of portals) {
+    p.veil.material.opacity = .28 + Math.sin(t * 2.5) * .1;
+    if (p.g.position.distanceTo(player.position) < 1.1) travel(p);
+  }
+  const back = new THREE.Vector3(-Math.sin(yaw) * 5.5, 3, -Math.cos(yaw) * 5.5);
+  camera.position.lerp(player.position.clone().add(back), 1 - Math.exp(-dt * 6));
+  camera.lookAt(player.position.x, player.position.y + 1.3, player.position.z);
+  renderer.render(scene, camera);
+});
+
+welcome();
+// For debugging and automated tests only.
+window.__ovp = { get visit() { return visit; }, get vrm() { return vrm; }, player, portals, travel };
+</script>
+</body>
+</html>

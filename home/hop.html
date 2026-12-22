@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Travelling…</title>
+<style>
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0d1017;color:#e8ecf4;font:16px/1.5 system-ui,sans-serif;text-align:center}
+  main{max-width:28rem;padding:1rem}
+  a{color:#c59bff}
+  .world{font-weight:700;overflow-wrap:anywhere}
+  .who{color:#9aa4b8;font-size:.9rem}
+  button{display:block;width:100%;margin:.5rem 0 0;padding:.75rem;font:600 1rem system-ui,sans-serif;border:0;border-radius:10px;cursor:pointer;background:#2a2f3d;color:#fff}
+  button.main{background:#6d4bd8}
+  button:disabled{opacity:.5;cursor:default}
+</style>
+</head>
+<body>
+<main id="box"><p id="msg">Travelling…</p></main>
+<script type="module">
+// The hop (see SPEC.md, section 4). A world sends its visitor here, to their
+// home page, as
+//   <home>/hop.html#to=<destination>&news=<stamps and looks to take home>
+// Their key lives in this browser, on this page's origin. The page signs a ticket for that destination and
+// goes on to <destination>#handoff=<ticket>&stamps=<...>. Nothing is shown when the destination is a world
+// this home page lists, or one the visitor agreed to before; for any other world it asks, once.
+import * as passport from '/passport/passport.js'
+import * as home from '/passport/home.js'
+
+const box = document.getElementById('box')
+const el = (tag, text, cls) => {
+  const e = document.createElement(tag)
+  if (text) e.textContent = text
+  if (cls) e.className = cls
+  return e
+}
+const show = (...parts) => box.replaceChildren(...parts)
+const button = (label, act, main) => {
+  const b = el('button', label, main ? 'main' : '')
+  b.onclick = act
+  return b
+}
+const say = text => {
+  const a = el('a', 'Go to ' + location.host)
+  a.href = '/'
+  const p = el('p', text)
+  p.id = 'msg'
+  show(p, a)
+}
+
+async function run() {
+  if (window.top !== window) return say('This page only works on its own.')
+  const frag = new URLSearchParams(location.hash.slice(1))
+  const news = (passport.takeFragment() || {}).news || []
+  history.replaceState(null, '', location.pathname)
+  const to = frag.get('to') || ''
+  const dest = passport.originOf(to)
+  if (!dest) return say('There is nowhere to travel to.')
+  home.setClock(await passport.hostNow())
+  let worlds = []
+  try {
+    const res = await fetch('/api/passport', { signal: AbortSignal.timeout(6000) })
+    worlds = (await res.json()).worlds || []
+  } catch (err) {}
+  try {
+    await home.takeNews(news, { worlds })
+  } catch (err) {
+    console.warn('[passport] news was not saved:', err.message)
+  }
+  if (dest === location.origin) return location.replace(to)
+  await travel(to, dest, worlds)
+}
+
+async function travel(to, dest, worlds) {
+  const asGuest = () => location.replace(passport.withFragment(to, {}))
+  const recover = () =>
+    home.recover().then(
+      () => travel(to, dest, worlds),
+      err => say('That did not work: ' + err.message + '.')
+    )
+  const me = await home.identity()
+  if (!me) {
+    const p = el('p', 'Your passport is not in this browser. ')
+    p.id = 'msg'
+    const parts = [p]
+    if (await home.passkeys()) parts.push(button('Get it back with a passkey', recover, true))
+    parts.push(button('Go to ' + new URL(dest).host + ' as a guest', asGuest))
+    return show(...parts)
+  }
+  if (home.expired(me, home.clock())) {
+    const p = el('p', 'It has been 30 days. Confirm with your passkey that this is still you.')
+    p.id = 'msg'
+    return show(p, button('Use my passkey', recover, true), button('Go to ' + new URL(dest).host + ' as a guest', asGuest))
+  }
+  const go = async asked => {
+    await home.rememberWorld(dest, asked)
+    location.replace(await home.trip(to))
+  }
+  if (worlds.includes(dest) || (await home.visited())[dest]?.approved) return go(false)
+
+  // a world this home page does not know: once, the visitor says whether to show it their passport
+  const look = await home.look()
+  const count = (await home.stampsFor(dest)).stamps.length
+  const q = el('p', 'Show your passport to ')
+  q.id = 'msg'
+  q.append(el('span', new URL(dest).host, 'world'), '?')
+  const who = el('p', `It will see your name (${look?.name || 'none yet'}), your avatar, your visitor id${count ? ` and ${count} stamp${count > 1 ? 's' : ''}` : ''}, and can recognise you next time.`, 'who')
+  const yes = button('Yes, travel as myself', () => go(true).catch(failed), true)
+  // a moment before it can be pressed, so a click meant for the page before does not answer
+  yes.disabled = true
+  setTimeout(() => (yes.disabled = false), 700)
+  show(q, who, yes, button('Go as a guest', asGuest), button('Stay here', () => location.replace('/')))
+}
+const failed = err => {
+  console.warn('[passport]', err)
+  say('The trip could not be prepared: ' + err.message + '.')
+}
+addEventListener('hashchange', () => location.reload()) // another trip typed over this one
+run().catch(failed)
+</script>
+</body>
+</html>

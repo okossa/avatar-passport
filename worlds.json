@@ -1,0 +1,51 @@
+[
+  {
+    "name": "Airport Hub",
+    "url": "https://openverse-hub-6dc7.eastus.cloudapp.azure.com/",
+    "by": "Okossa",
+    "blurb": "An airport terminal whose gates lead to other worlds. Multiplayer, with an AI greeter.",
+    "passport": "home"
+  },
+  {
+    "name": "Fan Lounge",
+    "url": "https://eyekonworld.com/",
+    "by": "Okossa",
+    "blurb": "An unofficial KATSEYE fan hangout: dance floor, dance battles, a shared video screen. Multiplayer.",
+    "passport": "home"
+  },
+  {
+    "name": "The Lighthouse Library",
+    "url": "https://openverse-hub-6dc7.eastus.cloudapp.azure.com/lighthouse-library/",
+    "by": "Okossa",
+    "blurb": "A lighthouse on a tiny island, with a room of curiosities on every floor.",
+    "passport": "planned"
+  },
+  {
+    "name": "Bridge of Wits",
+    "url": "https://openverse-hub-6dc7.eastus.cloudapp.azure.com/bridge-of-wits/",
+    "by": "Okossa",
+    "blurb": "A quiz race: run to the right answer to cross the floating gardens.",
+    "passport": "planned"
+  },
+  {
+    "name": "Party Clash",
+    "url": "https://openverse-hub-6dc7.eastus.cloudapp.azure.com/party-clash/",
+    "by": "Okossa",
+    "blurb": "A five-minute arena match on a floating island, against bots.",
+    "passport": "planned"
+  },
+  {
+    "name": "KATSEYE Summer Village",
+    "url": "https://eyekonworld.com/katseye-village/",
+    "by": "Okossa",
+    "blurb": "An unofficial, fan-made village to walk through.",
+    "passport": "planned"
+  },
+  {
+    "name": "The Dressing Room",
+    "url": "https://eyekonworld.com/dressing-room/",
+    "by": "Okossa",
+    "blurb": "Build your own avatar and save it as a .vrm file.",
+    "passport": "planned"
+  }
+]

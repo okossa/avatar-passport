@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Your passport</title>
+<style>
+  body{margin:0;background:#0d1017;color:#e8ecf4;font:16px/1.5 system-ui,sans-serif}
+  main{max-width:36rem;margin:0 auto;padding:2rem 1rem}
+  h1{font-size:1.4rem;margin:0 0 .25rem}
+  h2{font-size:1.05rem;margin:2rem 0 .25rem}
+  .sub{color:#9aa4b8;margin:0 0 1rem}
+  ul{list-style:none;padding:0;margin:0}
+  li{display:flex;gap:.75rem;align-items:center;justify-content:space-between;padding:.75rem 0;border-bottom:1px solid #222838}
+  .text{font-weight:600;overflow-wrap:anywhere}
+  .from{font-size:.85rem;color:#9aa4b8}
+  .hidden .text{opacity:.45;text-decoration:line-through}
+  button{font:inherit;border:0;border-radius:8px;padding:.35rem .8rem;background:#2a2f3d;color:#e8ecf4;cursor:pointer}
+  button.main{background:#6d4bd8}
+  #keys button{margin:0 .5rem .5rem 0;padding:.6rem 1rem}
+  a{color:#c59bff}
+</style>
+</head>
+<body>
+<main>
+  <h1>Your passport</h1>
+  <p class="sub" id="who">One moment…</p>
+  <div id="rest" hidden>
+    <h2>Stamps</h2>
+    <p class="sub">Worlds see these when you travel. Hide any you'd rather keep to yourself.</p>
+    <ul id="list"></ul>
+    <p id="none" class="sub" hidden>No stamps yet. Worlds add them as you play.</p>
+    <div id="went" hidden>
+      <h2>Worlds you agreed to</h2>
+      <p class="sub">You go to these without being asked again.</p>
+      <ul id="worlds"></ul>
+    </div>
+  </div>
+  <div id="keys" hidden>
+    <h2>Keep it safe</h2>
+    <p class="sub" id="keep"></p>
+    <div id="buttons"></div>
+  </div>
+  <p id="msg" class="sub" role="status"></p>
+  <p><a href="/">Back to the world</a></p>
+</main>
+<script type="module">
+// A visitor's own passport page (see home.js). The passport lives in this
+// browser. Texts come from other worlds and are shown with textContent only.
+import * as home from '/passport/home.js'
+import { hostNow } from '/passport/passport.js'
+
+const $ = id => document.getElementById(id)
+const read = key => {
+  try {
+    return JSON.parse(localStorage.getItem(key) || 'null')
+  } catch (err) {
+    return null
+  }
+}
+const host = u => {
+  try {
+    return new URL(u).host
+  } catch (err) {
+    return u
+  }
+}
+const row = (text, from, label, act) => {
+  const li = document.createElement('li')
+  const left = document.createElement('div')
+  for (const [cls, t] of [['text', text], ['from', from]]) {
+    const d = document.createElement('div')
+    d.className = cls
+    d.textContent = t
+    left.append(d)
+  }
+  li.append(left, button(label, act))
+  return li
+}
+const button = (label, act, main) => {
+  const b = document.createElement('button')
+  b.textContent = label
+  if (main) b.className = 'main'
+  b.onclick = async () => {
+    b.disabled = true
+    $('msg').textContent = ''
+    try {
+      await act()
+    } catch (err) {
+      $('msg').textContent = err.name === 'NotAllowedError' ? 'Nothing was changed.' : 'That did not work: ' + err.message + '.'
+    }
+    await load()
+  }
+  return b
+}
+
+async function load() {
+  const elsewhere = read('passportHome')
+  if (elsewhere && /^https?:\/\//.test(elsewhere)) {
+    $('who').textContent = 'Your passport lives on another page: '
+    const a = document.createElement('a')
+    a.href = new URL('/passport.html', elsewhere).href
+    a.textContent = host(elsewhere)
+    $('who').append(a)
+    $('rest').hidden = $('keys').hidden = true
+    return
+  }
+  const me = await home.identity()
+  const canPasskey = await home.passkeys()
+  $('buttons').textContent = ''
+  if (me) {
+    const look = await home.look()
+    $('who').textContent = `${look?.name || 'No name yet'} · visitor ${me.sub.slice(0, 8)}…`
+    $('rest').hidden = false
+    const stamps = await home.stamps()
+    $('list').replaceChildren(
+      ...stamps.map(s => {
+        const li = row(s.text, 'from ' + host(s.iss) + ' · ' + new Date(s.iat).toLocaleDateString(), s.hidden ? 'Show' : 'Hide', () => home.hideStamp(s.iss, s.id, !s.hidden))
+        if (s.hidden) li.className = 'hidden'
+        return li
+      })
+    )
+    $('none').hidden = stamps.length > 0
+    const agreed = Object.entries(await home.visited()).filter(([, v]) => v.approved)
+    $('went').hidden = !agreed.length
+    $('worlds').replaceChildren(...agreed.map(([o, v]) => row(host(o), 'since ' + new Date(v.at).toLocaleDateString(), 'Forget', () => home.forgetWorld(o))))
+  } else {
+    $('who').textContent = 'There is no passport in this browser. Visit this world to get one.'
+    $('rest').hidden = true
+  }
+  $('keys').hidden = !canPasskey
+  if (!canPasskey) return
+  if (me && !me.browser) {
+    $('keep').textContent = me.hasPasskey
+      ? 'A passkey can bring this passport to another device. You can add another one.'
+      : 'Your passport lives only in this browser. If you clear it, the passport is gone. A passkey brings it back, here or on another device.'
+    $('buttons').append(button('Add a passkey', () => home.makePasskey(read('authToken')), !me.hasPasskey))
+  } else if (me) {
+    $('keep').textContent = home.expired(me) ? 'This browser needs your passkey again before you can travel.' : 'Your passkey lets this browser use your passport until ' + new Date(me.exp).toLocaleDateString() + '.'
+    if (home.expired(me) || home.expiresSoon(me)) $('buttons').append(button('Use my passkey', () => home.recover(), true))
+  }
+  if (!me) $('keep').textContent = 'Made a passkey before? It brings your passport to this browser.'
+  if (!me || !me.browser) {
+    $('buttons').append(
+      button('Get my passport with a passkey', async () => {
+        try {
+          await home.recover()
+        } catch (err) {
+          if (!err.other) throw err
+          $('buttons').textContent = ''
+          $('msg').textContent = 'This browser already has a passport. If you go on, it is replaced and cannot be brought back unless it has a passkey too. '
+          return new Promise(done => {
+            const b = document.createElement('button')
+            b.textContent = 'Replace it'
+            b.onclick = () => home.recover({ replace: true }).then(() => location.assign('/'), e => ($('msg').textContent = 'That did not work: ' + e.message + '.')).finally(done)
+            $('msg').append(b)
+          })
+        }
+        location.assign('/')
+      }, !me)
+    )
+  }
+}
+hostNow().then(now => {
+  home.setClock(now)
+  return load()
+}).catch(err => ($('who').textContent = 'Your passport could not be opened here: ' + err.message))
+</script>
+</body>
+</html>
