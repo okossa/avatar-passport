@@ -52,13 +52,14 @@ import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 // =====================================================================================
 const WORLD = { name: 'Starter Island' };
 // Anyone with a passport can come in as themselves, from any world: there is no list of trusted worlds.
+// (The second address is where the Airport Hub was before it moved: its older stamps still name it.)
 // Passport stamps (SPEC 8): which worlds' stamps this world believes ('count'), only shows ('show') or drops.
-const STAMP_TRUST = { 'https://openverse-hub-6dc7.eastus.cloudapp.azure.com': 'count', 'https://eyekonworld.com': 'count', '*': 'ignore' };
+const STAMP_TRUST = { 'https://world.asiis.here': 'count', 'https://openverse-hub-6dc7.eastus.cloudapp.azure.com': 'count', 'https://eyekonworld.com': 'count', '*': 'ignore' };
 // Where a guest can go to make an avatar and get an identity to travel with.
-const MAKE_AN_AVATAR = 'https://openverse-hub-6dc7.eastus.cloudapp.azure.com/';
+const MAKE_AN_AVATAR = 'https://world.asiis.here/';
 const PORTALS = [
   // Each portal is a glowing ring. Walking into it takes the visitor, as themselves, to url.
-  { name: 'Airport Hub', url: 'https://openverse-hub-6dc7.eastus.cloudapp.azure.com/', color: '#c59bff', at: [-7, -6] },
+  { name: 'Airport Hub', url: 'https://world.asiis.here/', color: '#c59bff', at: [-7, -6] },
 ];
 
 // =====================================================================================

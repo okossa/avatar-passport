@@ -1,7 +1,7 @@
 [
   {
     "name": "Airport Hub",
-    "url": "https://openverse-hub-6dc7.eastus.cloudapp.azure.com/",
+    "url": "https://world.asiis.here/",
     "by": "Okossa",
     "blurb": "An airport terminal whose gates lead to other worlds. Multiplayer, with an AI greeter.",
     "passport": "home"
@@ -15,21 +15,21 @@
   },
   {
     "name": "The Lighthouse Library",
-    "url": "https://openverse-hub-6dc7.eastus.cloudapp.azure.com/lighthouse-library/",
+    "url": "https://world.asiis.here/lighthouse-library/",
     "by": "Okossa",
     "blurb": "A lighthouse on a tiny island, with a room of curiosities on every floor.",
     "passport": "planned"
   },
   {
     "name": "Bridge of Wits",
-    "url": "https://openverse-hub-6dc7.eastus.cloudapp.azure.com/bridge-of-wits/",
+    "url": "https://world.asiis.here/bridge-of-wits/",
     "by": "Okossa",
     "blurb": "A quiz race: run to the right answer to cross the floating gardens.",
     "passport": "planned"
   },
   {
     "name": "Party Clash",
-    "url": "https://openverse-hub-6dc7.eastus.cloudapp.azure.com/party-clash/",
+    "url": "https://world.asiis.here/party-clash/",
     "by": "Okossa",
     "blurb": "A five-minute arena match on a floating island, against bots.",
     "passport": "planned"

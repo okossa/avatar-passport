@@ -59,11 +59,11 @@ if (!ok || await usedBefore(ticket.sub, ticket.jti)) return joinAsGuest()   // u
 
 | World | What it is | Passport |
 |---|---|---|
-| [Airport Hub](https://openverse-hub-6dc7.eastus.cloudapp.azure.com/) | A terminal whose gates lead to other worlds. Multiplayer | ✅ home page |
+| [Airport Hub](https://world.asiis.here/) | A terminal whose gates lead to other worlds. Multiplayer | ✅ home page |
 | [Fan Lounge](https://eyekonworld.com/) | An unofficial KATSEYE fan hangout. Multiplayer | ✅ home page |
-| [The Lighthouse Library](https://openverse-hub-6dc7.eastus.cloudapp.azure.com/lighthouse-library/) | A lighthouse with a room of curiosities on every floor | 🔜 planned |
-| [Bridge of Wits](https://openverse-hub-6dc7.eastus.cloudapp.azure.com/bridge-of-wits/) | A quiz race across floating gardens | 🔜 planned |
-| [Party Clash](https://openverse-hub-6dc7.eastus.cloudapp.azure.com/party-clash/) | A five-minute arena match against bots | 🔜 planned |
+| [The Lighthouse Library](https://world.asiis.here/lighthouse-library/) | A lighthouse with a room of curiosities on every floor | 🔜 planned |
+| [Bridge of Wits](https://world.asiis.here/bridge-of-wits/) | A quiz race across floating gardens | 🔜 planned |
+| [Party Clash](https://world.asiis.here/party-clash/) | A five-minute arena match against bots | 🔜 planned |
 | [KATSEYE Summer Village](https://eyekonworld.com/katseye-village/) | An unofficial, fan-made village | 🔜 planned |
 | [The Dressing Room](https://eyekonworld.com/dressing-room/) | Build your own avatar and save it as a `.vrm` | 🔜 planned |
 
